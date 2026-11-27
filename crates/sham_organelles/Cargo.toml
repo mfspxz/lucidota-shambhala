@@ -11,3 +11,11 @@ sham_domain = { path = "../sham_domain" }
 sham_spatial = { path = "../sham_spatial" }
 sham_odin = { path = "../sham_odin" }
 sham_routing = { path = "../sham_routing" }
+# C2X-136: the runtime set aggregates every crate's organelle adapter;
+# without these deps the other six adapters cannot be loaded here.
+sham_layers = { path = "../sham_layers" }
+sham_odin_svc = { path = "../sham_odin_svc" }
+sham_offline = { path = "../sham_offline" }
+sham_redteam = { path = "../sham_redteam" }
+sham_rts = { path = "../sham_rts" }
+sham_vehicles = { path = "../sham_vehicles" }

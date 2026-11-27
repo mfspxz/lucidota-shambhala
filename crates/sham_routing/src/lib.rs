@@ -4,7 +4,7 @@
 // Flows are first-class map objects. Deterministic 500-car ingress simulator.
 #![forbid(unsafe_code)]
 
-mod organelle;
+pub mod organelle; // C2X-136: adapter must be reachable by the sham_organelles runtime set
 pub use organelle::*;
 #[cfg(test)]
 mod tests;

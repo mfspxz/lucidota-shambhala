@@ -123,3 +123,105 @@ fn method_variants() {
     assert_ne!(Method::Get, Method::Post);
     assert_ne!(Method::Put, Method::Delete);
 }
+
+// ---- C2X-134: webui /stall + /undo contract ----
+
+#[test]
+fn stall_webui_contract_roundtrip() {
+    // exact body the webui double-tap sends (index.html placeStall)
+    let mut a = api();
+    let r = a.handle(&authed(Method::Post, "/stall").body("angle=45&x=120&y=340"));
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert!(r.body.contains("\"angle\":45"), "{}", r.body);
+    let list = a.handle(&authed(Method::Get, "/stalls"));
+    assert_eq!(list.status, 200);
+    assert!(list.body.contains("\"x\":120"), "{}", list.body);
+    // the placement is receipted, like every other mutation
+    let rec = a.handle(&authed(Method::Get, "/receipts"));
+    assert!(rec.body.contains("\"op\":\"stall\""), "{}", rec.body);
+}
+
+#[test]
+fn stall_rejects_unsupported_angle() {
+    let mut a = api();
+    let r = a.handle(&authed(Method::Post, "/stall").body("angle=30&x=1&y=2"));
+    assert_eq!(r.status, 400);
+    assert!(a.stalls.is_empty());
+}
+
+#[test]
+fn stall_rejects_missing_coords() {
+    let mut a = api();
+    let r = a.handle(&authed(Method::Post, "/stall").body("angle=45"));
+    assert_eq!(r.status, 400);
+    assert!(a.stalls.is_empty());
+}
+
+#[test]
+fn stall_requires_auth() {
+    let mut a = api();
+    let r = a.handle(&Request::new(Method::Post, "/stall").body("angle=45&x=1&y=2"));
+    assert_eq!(r.status, 401);
+}
+
+#[test]
+fn undo_stall_removes_it() {
+    let mut a = api();
+    a.handle(&authed(Method::Post, "/stall").body("angle=60&x=10&y=20"));
+    assert_eq!(a.stalls.len(), 1);
+    let r = a.handle(&authed(Method::Post, "/undo"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"undone\":\"stall"), "{}", r.body);
+    assert!(a.stalls.is_empty());
+}
+
+#[test]
+fn undo_empty_fails_closed() {
+    let mut a = api();
+    let r = a.handle(&authed(Method::Post, "/undo"));
+    assert_eq!(r.status, 400);
+    assert!(r.body.contains("nothing to undo"), "{}", r.body);
+}
+
+#[test]
+fn undo_park_releases_car() {
+    let mut a = api();
+    a.handle(&authed(Method::Post, "/zones").body("name=north&capacity=50"));
+    // ids are sequential from 1000: zone is 1001, car is 1002
+    a.handle(&authed(Method::Post, "/cars").body("plate=ABC123"));
+    let p = a.handle(&authed(Method::Post, "/park").body("car=1002&zone=1001"));
+    assert_eq!(p.status, 200, "{}", p.body);
+    let occ = a.handle(&authed(Method::Get, "/occupancy"));
+    assert!(occ.body.contains("2.00"), "{}", occ.body);
+    let u = a.handle(&authed(Method::Post, "/undo"));
+    assert_eq!(u.status, 200, "{}", u.body);
+    assert!(u.body.contains("\"undone\":\"park car 1002\""), "{}", u.body);
+    let occ2 = a.handle(&authed(Method::Get, "/occupancy"));
+    assert!(occ2.body.contains("0.00"), "{}", occ2.body);
+}
+
+#[test]
+fn undo_release_reparks_car() {
+    let mut a = api();
+    a.handle(&authed(Method::Post, "/zones").body("name=north&capacity=50"));
+    a.handle(&authed(Method::Post, "/cars").body("plate=ABC123"));
+    a.handle(&authed(Method::Post, "/park").body("car=1002&zone=1001"));
+    let rel = a.handle(&authed(Method::Post, "/release").body("car=1002"));
+    assert_eq!(rel.status, 200, "{}", rel.body);
+    let u = a.handle(&authed(Method::Post, "/undo"));
+    assert_eq!(u.status, 200, "{}", u.body);
+    assert!(u.body.contains("\"undone\":\"release car 1002\""), "{}", u.body);
+    let occ = a.handle(&authed(Method::Get, "/occupancy"));
+    assert!(occ.body.contains("2.00"), "{}", occ.body);
+}
+
+#[test]
+fn undo_is_lifo_across_op_kinds() {
+    let mut a = api();
+    a.handle(&authed(Method::Post, "/stall").body("angle=45&x=1&y=1"));
+    a.handle(&authed(Method::Post, "/stall").body("angle=90&x=2&y=2"));
+    let u1 = a.handle(&authed(Method::Post, "/undo"));
+    assert!(u1.body.contains("stall 1002"), "{}", u1.body);
+    assert_eq!(a.stalls.len(), 1);
+    assert_eq!(a.stalls[0].angle, 45.0);
+}

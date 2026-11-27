@@ -246,9 +246,15 @@ dependencies = [
  "organelle-manifest",
  "serde_json",
  "sham_domain",
+ "sham_layers",
  "sham_odin",
+ "sham_odin_svc",
+ "sham_offline",
+ "sham_redteam",
  "sham_routing",
+ "sham_rts",
  "sham_spatial",
+ "sham_vehicles",
 ]
 
 [[package]]

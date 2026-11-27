@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use sham_domain::{Car, CarId, FestivalMap, VehicleClass, Zone, ZoneId};
+use sham_domain::{Car, CarId, FestivalMap, Receipt, VehicleClass, Zone, ZoneId};
 use std::collections::HashMap;
 
 pub const API_PORT: u16 = 8080;
@@ -88,11 +88,34 @@ impl Auth {
     }
 }
 
+/// A placed angled stall (webui double-tap, sham-023 contract).
+/// Placement constraints mirror sham_rts::place_angled_stall: the angle
+/// must be one of 45/60/90. x/y are the webui's map-tap coordinates,
+/// recorded verbatim; stalls are layout records, not zone occupancy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stall {
+    pub id: u64,
+    pub angle: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// One reversible mutation, for POST /undo. LIFO, mirroring the
+/// sham_rts RtsUi undo stack: undo fails closed when empty.
+#[derive(Clone, Debug, PartialEq)]
+enum UndoOp {
+    Stall(u64),
+    Park(CarId),
+    Release(CarId, ZoneId),
+}
+
 /// The API application: routes requests against a FestivalMap.
 pub struct Api {
     pub map: FestivalMap,
     pub auth: Auth,
     pub next_id: u64,
+    pub stalls: Vec<Stall>,
+    undo_stack: Vec<UndoOp>,
 }
 impl Api {
     pub fn new() -> Self {
@@ -100,6 +123,8 @@ impl Api {
             map: FestivalMap::new(),
             auth: Auth::new(),
             next_id: 1000,
+            stalls: Vec::new(),
+            undo_stack: Vec::new(),
         }
     }
     fn nid(&mut self) -> u64 {
@@ -162,16 +187,92 @@ impl Api {
                 let car: u64 = p.get("car").and_then(|c| c.parse().ok()).unwrap_or(0);
                 let zone: u64 = p.get("zone").and_then(|c| c.parse().ok()).unwrap_or(0);
                 match self.map.park_car(CarId(car), ZoneId(zone)) {
-                    Ok(r) => Response::ok(&format!("{{\"receipt\":\"{}\"}}", r.op)),
+                    Ok(r) => {
+                        self.undo_stack.push(UndoOp::Park(CarId(car)));
+                        Response::ok(&format!("{{\"receipt\":\"{}\"}}", r.op))
+                    }
                     Err(e) => Response::bad(&e),
                 }
             }
             (Method::Post, ["release"]) => {
                 let p = parse_form(&req.body);
                 let car: u64 = p.get("car").and_then(|c| c.parse().ok()).unwrap_or(0);
+                // capture the zone before release so /undo can re-park
+                let prev_zone = self.map.cars.get(&CarId(car)).and_then(|c| c.zone);
                 match self.map.release_car(CarId(car)) {
-                    Ok(r) => Response::ok(&format!("{{\"receipt\":\"{}\"}}", r.op)),
+                    Ok(r) => {
+                        if let Some(z) = prev_zone {
+                            self.undo_stack.push(UndoOp::Release(CarId(car), z));
+                        }
+                        Response::ok(&format!("{{\"receipt\":\"{}\"}}", r.op))
+                    }
                     Err(e) => Response::bad(&e),
+                }
+            }
+            (Method::Post, ["stall"]) => {
+                // webui double-tap contract: body "angle=45&x=<px>&y=<px>".
+                // Angle constraint set is sham_rts::place_angled_stall's:
+                // 45, 60, or 90 — anything else fails closed with 400.
+                let p = parse_form(&req.body);
+                let angle: f64 = p.get("angle").and_then(|a| a.parse().ok()).unwrap_or(f64::NAN);
+                let x: f64 = p.get("x").and_then(|v| v.parse().ok()).unwrap_or(f64::NAN);
+                let y: f64 = p.get("y").and_then(|v| v.parse().ok()).unwrap_or(f64::NAN);
+                if ![45.0, 60.0, 90.0].contains(&angle) {
+                    return Response::bad("angle not supported; use 45, 60, or 90");
+                }
+                if !x.is_finite() || !y.is_finite() {
+                    return Response::bad("stall needs numeric x and y");
+                }
+                let id = self.nid();
+                self.stalls.push(Stall { id, angle, x, y });
+                self.undo_stack.push(UndoOp::Stall(id));
+                self.map.receipts.push(Receipt::new(
+                    "stall",
+                    "stall",
+                    id,
+                    &format!("angled stall at ({:.0},{:.0}) angle {:.0}", x, y, angle),
+                ));
+                Response::created(&format!(
+                    "{{\"id\":{},\"angle\":{},\"x\":{},\"y\":{}}}",
+                    id, angle, x, y
+                ))
+            }
+            (Method::Get, ["stalls"]) => {
+                let s: Vec<String> = self
+                    .stalls
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{{\"id\":{},\"angle\":{},\"x\":{},\"y\":{}}}",
+                            s.id, s.angle, s.x, s.y
+                        )
+                    })
+                    .collect();
+                Response::ok(&format!("[{}]", s.join(",")))
+            }
+            (Method::Post, ["undo"]) => {
+                // Revert the most recent reversible mutation (stall, park,
+                // release). Fails closed when there is nothing to undo.
+                match self.undo_stack.pop() {
+                    None => Response::bad("nothing to undo"),
+                    Some(UndoOp::Stall(id)) => {
+                        self.stalls.retain(|s| s.id != id);
+                        self.map.receipts.push(Receipt::new(
+                            "undo",
+                            "stall",
+                            id,
+                            "stall placement reverted",
+                        ));
+                        Response::ok(&format!("{{\"undone\":\"stall {}\"}}", id))
+                    }
+                    Some(UndoOp::Park(car)) => match self.map.release_car(car) {
+                        Ok(_) => Response::ok(&format!("{{\"undone\":\"park car {}\"}}", car.0)),
+                        Err(e) => Response::bad(&e),
+                    },
+                    Some(UndoOp::Release(car, zone)) => match self.map.park_car(car, zone) {
+                        Ok(_) => Response::ok(&format!("{{\"undone\":\"release car {}\"}}", car.0)),
+                        Err(e) => Response::bad(&e),
+                    },
                 }
             }
             (Method::Get, ["occupancy"]) => {
@@ -210,6 +311,9 @@ pub fn openapi_json() -> String {
         ("/cars", "post", "Register car"),
         ("/park", "post", "Park car in zone"),
         ("/release", "post", "Release car"),
+        ("/stall", "post", "Place angled stall (webui double-tap)"),
+        ("/stalls", "get", "List placed stalls"),
+        ("/undo", "post", "Undo last stall/park/release"),
         ("/occupancy", "get", "Occupancy percent"),
         ("/receipts", "get", "Receipt log"),
     ];

@@ -195,3 +195,43 @@ pub fn organelle_set() -> Vec<Organelle> {
         ),
     ]
 }
+
+// ---------------- C2X-136: the full 11-organelle runtime set ----------------
+
+/// The full Shambhala organelle set on the v1 host standard: all 11
+/// manifests in organelles/ (see organelles/MAPPING.md).
+///
+/// `organelle_set()` above is the legacy sham-030 native set and holds
+/// only this crate's own 4 declared organelles. The other 7 live as
+/// adapters in their own crates (each crate's `organelle.rs`); before
+/// C2X-136 those modules were private and this crate did not depend on
+/// the adapter crates, so no runtime could load more than 4 of the 11
+/// manifests. This is the aggregating loader: 11/11.
+pub fn full_organelle_set() -> Vec<std::sync::Arc<dyn organelle_host::Organelle>> {
+    vec![
+        sham_route_organelle(),
+        sham_zone_organelle(),
+        sham_ping_organelle(),
+        sham_eta_organelle(),
+        sham_routing::organelle::sham_astar_organelle(),
+        sham_offline::organelle::sham_offline_organelle(),
+        sham_redteam::organelle::sham_redteam_organelle(),
+        sham_rts::organelle::sham_gesture_organelle(),
+        sham_layers::organelle::sham_layers_organelle(),
+        sham_odin_svc::organelle::sham_odin_svc_organelle(),
+        sham_vehicles::organelle::sham_vehicles_organelle(),
+    ]
+}
+
+/// A host with the full set registered. Registration validates each
+/// manifest against the v1 standard, so a manifest the runtime cannot
+/// load fails here, naming the organelle.
+pub fn load_full_host() -> Result<organelle_host::Host, String> {
+    let host = organelle_host::Host::new();
+    for o in full_organelle_set() {
+        let name = o.manifest().name.clone();
+        host.register(o)
+            .map_err(|errs| format!("register {name}: {errs:?}"))?;
+    }
+    Ok(host)
+}
