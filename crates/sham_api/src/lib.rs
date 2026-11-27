@@ -64,6 +64,9 @@ impl Response {
     pub fn unauthorized() -> Self {
         Self { status: 401, body: "{\"error\":\"unauthorized\"}".into() }
     }
+    pub fn forbidden() -> Self {
+        Self { status: 403, body: "{\"error\":\"forbidden\"}".into() }
+    }
     pub fn not_found() -> Self {
         Self { status: 404, body: "{\"error\":\"not found\"}".into() }
     }
@@ -108,9 +111,24 @@ impl Api {
     }
     pub fn handle(&mut self, req: &Request) -> Response {
         // auth gate: everything except /health needs a token
+        let mut role: Option<String> = None;
         if req.path != "/health" {
-            if let Err(r) = self.auth.check(req) {
-                return r;
+            match self.auth.check(req) {
+                Ok(r) => role = Some(r),
+                Err(resp) => return resp,
+            }
+        }
+        // authorization (C2X-165): Auth::check returns the caller's role —
+        // it must be enforced, not discarded. State-changing (POST) routes
+        // require a write role. The write roles are the ones evidenced for
+        // writes in this workspace: "lead" (API consumers), "operator"
+        // (C2GIS-007 matrix harness), "odin" (sham_odin_svc's internal
+        // service token). Any other issued role is read-only. Fail-closed:
+        // an unlisted role can read but never write.
+        if req.path != "/health" && req.method == Method::Post {
+            match role.as_deref() {
+                Some("lead") | Some("operator") | Some("odin") => {}
+                _ => return Response::forbidden(),
             }
         }
         let segs: Vec<&str> = req.path.split('/').filter(|s| !s.is_empty()).collect();

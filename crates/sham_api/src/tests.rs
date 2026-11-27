@@ -123,3 +123,58 @@ fn method_variants() {
     assert_ne!(Method::Get, Method::Post);
     assert_ne!(Method::Put, Method::Delete);
 }
+
+// ---- C2X-165: per-role authorization -------------------------------------
+
+fn api_with_viewer() -> Api {
+    let mut a = api();
+    a.auth.issue("tok-viewer", "viewer");
+    a
+}
+#[test]
+fn readonly_role_can_read() {
+    let mut a = api_with_viewer();
+    let r = a.handle(&Request::new(Method::Get, "/zones").bearer("tok-viewer"));
+    assert_eq!(r.status, 200);
+    let r2 = a.handle(&Request::new(Method::Get, "/occupancy").bearer("tok-viewer"));
+    assert_eq!(r2.status, 200);
+    let r3 = a.handle(&Request::new(Method::Get, "/receipts").bearer("tok-viewer"));
+    assert_eq!(r3.status, 200);
+}
+#[test]
+fn readonly_role_cannot_write() {
+    let mut a = api_with_viewer();
+    for (path, body) in [
+        ("/zones", "name=x&capacity=5"),
+        ("/cars", "plate=P1"),
+        ("/park", "car=1&zone=2"),
+        ("/release", "car=1"),
+    ] {
+        let r = a.handle(&Request::new(Method::Post, path).bearer("tok-viewer").body(body));
+        assert_eq!(r.status, 403, "POST {} must be forbidden for a read-only role", path);
+    }
+    // nothing was written through the forbidden calls
+    let r = a.handle(&Request::new(Method::Get, "/zones").bearer("tok-viewer"));
+    assert_eq!(r.body, "[]");
+}
+#[test]
+fn operator_role_can_write() {
+    let mut a = api();
+    a.auth.issue("tok-op", "operator");
+    let r = a.handle(&Request::new(Method::Post, "/zones").bearer("tok-op").body("name=z&capacity=5"));
+    assert_eq!(r.status, 201);
+}
+#[test]
+fn odin_service_role_can_write() {
+    // sham_odin_svc drives the API with its internal "odin" service token;
+    // its assign-car/zone writes must keep working under the role gate.
+    let mut a = api();
+    a.auth.issue("odin-internal", "odin");
+    let r = a.handle(&Request::new(Method::Post, "/zones").bearer("odin-internal").body("name=z&capacity=5"));
+    assert_eq!(r.status, 201);
+}
+#[test]
+fn forbidden_response_shape() {
+    assert_eq!(Response::forbidden().status, 403);
+    assert!(Response::forbidden().body.contains("forbidden"));
+}
