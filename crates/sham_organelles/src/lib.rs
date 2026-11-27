@@ -226,7 +226,7 @@ pub fn full_organelle_set() -> Vec<std::sync::Arc<dyn organelle_host::Organelle>
 /// A host with the full set registered. Registration validates each
 /// manifest against the v1 standard, so a manifest the runtime cannot
 /// load fails here, naming the organelle.
-pub fn load_full_host() -> Result<organelle_host::Host, String> {
+pub fn load_full_host() -> Result<std::sync::Arc<organelle_host::Host>, String> {
     let host = organelle_host::Host::new();
     for o in full_organelle_set() {
         let name = o.manifest().name.clone();

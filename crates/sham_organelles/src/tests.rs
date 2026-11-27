@@ -87,7 +87,19 @@ fn full_host_serves_the_previously_missing_seven() {
     // each of the 7 adapters that organelle_set() could not load,
     // called once through the full host with a minimal valid input
     let host = load_full_host().unwrap();
-    let ctx = organelle_host::CallContext::new("c2x-136-harness", vec![]);
+    // write-class ops fail closed without their sham.* capabilities
+    // (MAPPING.md); the harness grants exactly the five the set declares
+    let caps: Vec<String> = [
+        "sham.offline.write",
+        "sham.gesture.write",
+        "sham.layers.write",
+        "sham.odin.execute",
+        "sham.vehicles.write",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let ctx = organelle_host::CallContext::new("c2x-136-harness", caps);
     let graph = serde_json::json!({
         "nodes": [{"id": 1, "lat": 49.28, "lon": -123.12},
                   {"id": 2, "lat": 49.281, "lon": -123.121},
